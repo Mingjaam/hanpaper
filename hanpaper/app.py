@@ -159,6 +159,9 @@ def _documents():
 
 
 def main():
+    if "--agy-guard" in sys.argv[1:]:                   # the bundled app doubles as the Antigravity tool-blocking hook
+        import agyguard
+        raise SystemExit(agyguard.main())
     if _already_running():
         return
     if paths.LINUX:

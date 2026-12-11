@@ -6,13 +6,15 @@ import threading
 import paths
 
 DEFAULTS = {
-    "provider": "claude",                # claude | openai
+    "provider": "claude",                # claude | openai | gemini
     "backend": "cli",                    # Claude: cli = Claude Code logged in on this PC, api = Anthropic API key
     "api_key": "",
     "openai_backend": "cli",             # OpenAI: cli = Codex logged in on this PC, api = OpenAI API key
     "openai_key": "",
     "openai_model_translate": "",        # empty = Codex's configured model
     "openai_model_chat": "",
+    "gemini_model_translate": "",        # Gemini via the Antigravity CLI; empty = Hanpaper's default (llm.GEMINI_DEFAULTS)
+    "gemini_model_chat": "",
     "model_translate": "claude-opus-5-5",
     "effort_translate": "low",
     "model_chat": "claude-opus-5-5",

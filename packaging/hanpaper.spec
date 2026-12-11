@@ -12,7 +12,7 @@ LINUX_GUI = os.environ.get("HANPAPER_LINUX_GUI", "qt").lower()
 ICON = os.path.join(SPECPATH, "hanpaper.icns" if MAC else ("hanpaper.png" if LINUX else "hanpaper.ico"))
 
 datas = [(os.path.join(SRC, "static"), "hanpaper/static")]
-hidden = ["server", "papers", "pdfcore", "llm", "chat", "settings", "updates", "paths", "sources", "texsrc", "docxsrc", "latex", "synctex",
+hidden = ["server", "papers", "pdfcore", "llm", "chat", "settings", "updates", "paths", "sources", "texsrc", "docxsrc", "latex", "synctex", "agyguard",
           "pymupdf", "anthropic", "openai", "lxml.etree"]
 excludes = ["tkinter", "matplotlib", "numpy.tests", "pytest", "IPython"]
 

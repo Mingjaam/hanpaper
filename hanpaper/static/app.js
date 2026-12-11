@@ -1001,6 +1001,10 @@ async function settingsDialog() {
   const aKey = keyIn(s.api_key_set, s.api_key_hint, "sk-ant-…"), oKey = keyIn(s.openai_key_set, s.openai_key_hint, "sk-…");
   const mT = sel(s.model_translate, claudeModels), mC = sel(s.model_chat, claudeModels);
   const oT = sel(s.openai_model_translate || "", oaModels), oC = sel(s.openai_model_chat || "", oaModels);
+  const gDef = app.st.gemini_defaults || {}, gList = app.st.gemini_models || [];
+  const gModels = (role, cur) => { const l = gList.slice(); for (const id of [cur, gDef[role]]) if (id && !l.some(m => m.id === id)) l.unshift({ id, label: id }); return l; };
+  const gT = sel(s.gemini_model_translate || gDef.translate, gModels("translate", s.gemini_model_translate)),
+    gC = sel(s.gemini_model_chat || gDef.chat, gModels("chat", s.gemini_model_chat));
   const eff = sel(s.effort_translate, [{ id: "low", label: "빠르게 (low)" }, { id: "medium", label: "보통 (medium)" }, { id: "high", label: "꼼꼼하게 (high)" }]);
   const workers = h("select", { class: "txt" }, ...[1, 2, 3, 4, 5, 6].map(n => h("option", { value: n, selected: n === +s.workers }, `${n}개 동시`)));
   const sw = (k, label) => { const i = h("input", { type: "checkbox", checked: !!s[k] }); i.dataset.k = k; return h("label", { class: "switch" }, label, i); };
@@ -1009,7 +1013,7 @@ async function settingsDialog() {
   const models = h("div", { class: "fld" });
   const drawConn = () => {
     conn.innerHTML = "";
-    const prov = h("div", { class: "seg big" }, ...[["claude", "Claude"], ["openai", "Codex (OpenAI)"]].map(([k, l]) =>
+    const prov = h("div", { class: "seg big" }, ...[["claude", "Claude"], ["openai", "Codex (OpenAI)"], ["gemini", "Gemini (Antigravity)"]].map(([k, l]) =>
       h("button", { class: st.provider === k ? "on" : "", onclick: () => { st.provider = k; drawConn(); } }, l)));
     conn.append(h("label", {}, "AI 선택"), prov);
     if (st.provider === "claude") {
@@ -1020,6 +1024,12 @@ async function settingsDialog() {
         card(st.backend === "api", "Anthropic API 키 사용", "Anthropic Console에서 발급한 키로 호출합니다. 사용량만큼 과금됩니다.",
           () => { st.backend = "api"; drawConn(); }));
       if (st.backend === "api") conn.append(aKey);
+    } else if (st.provider === "gemini") {
+      conn.append(h("label", { style: { marginTop: "8px" } }, "Gemini 연결 방식"),
+        card(true, "이 PC에 로그인된 Antigravity 사용",
+          app.st.agy ? "설치된 Antigravity CLI(agy)의 로그인을 그대로 씁니다. 키가 필요 없습니다." : "Antigravity CLI(agy)가 설치되어 있지 않습니다. 설치 후 터미널에서 agy login 으로 로그인하세요.",
+          () => {}),
+        h("div", { class: "hint" }, "Antigravity는 확인 없이 도구(명령 실행, 파일 쓰기)를 쓸 수 있어서, 한페이퍼는 ~/.gemini/config/hooks.json 에 도구 차단 훅(hanpaper-guard)을 추가합니다. 이 훅은 한페이퍼가 실행할 때만 동작하고, 질문의 웹 검색만 허용합니다."));
     } else {
       conn.append(h("label", { style: { marginTop: "8px" } }, "Codex 연결 방식"),
         card(st.openai_backend === "cli", "이 PC에 로그인된 Codex 사용",
@@ -1029,18 +1039,18 @@ async function settingsDialog() {
           () => { st.openai_backend = "api"; drawConn(); }));
       if (st.openai_backend === "api") conn.append(oKey);
     }
-    conn.append(h("div", { class: "hint" }, "키는 이 PC의 사용자 폴더에만 저장됩니다."));
+    if (st.provider !== "gemini") conn.append(h("div", { class: "hint" }, "키는 이 PC의 사용자 폴더에만 저장됩니다."));
     models.innerHTML = "";
-    const claude = st.provider === "claude";
+    const [tSel, cSel] = st.provider === "claude" ? [mT, mC] : st.provider === "gemini" ? [gT, gC] : [oT, oC];
     models.append(h("div", { class: "row" },
-      h("div", { class: "fld", style: { flex: 1 } }, h("label", {}, "번역 모델"), claude ? mT : oT),
-      h("div", { class: "fld", style: { flex: 1 } }, h("label", {}, "질문 모델"), claude ? mC : oC)));
+      h("div", { class: "fld", style: { flex: 1 } }, h("label", {}, "번역 모델"), tSel),
+      h("div", { class: "fld", style: { flex: 1 } }, h("label", {}, "질문 모델"), cSel)));
   };
   drawConn();
   const status = h("div", { class: "status" });
   const collect = () => {
     const o = { provider: st.provider, backend: st.backend, openai_backend: st.openai_backend, model_translate: mT.value, model_chat: mC.value,
-      openai_model_translate: oT.value, openai_model_chat: oC.value, effort_translate: eff.value, workers: +workers.value, theme: $("button.on", theme).dataset.k };
+      openai_model_translate: oT.value, openai_model_chat: oC.value, gemini_model_translate: gT.value, gemini_model_chat: gC.value, effort_translate: eff.value, workers: +workers.value, theme: $("button.on", theme).dataset.k };
     for (const i of $$(".switch input", d.el)) o[i.dataset.k] = i.checked;
     if (aKey.value.trim()) o.api_key = aKey.value.trim();
     if (oKey.value.trim()) o.openai_key = oKey.value.trim();
@@ -1068,10 +1078,10 @@ function applyTheme(t) {
   api.post("/api/theme", { dark, color: getComputedStyle(document.body).backgroundColor.match(/\d+/g)?.slice(0, 3).reduce((a, x) => a + (+x).toString(16).padStart(2, "0"), "#") }).catch(() => {});
 }
 function setChatModel() {
-  const st = app.st.settings, oa = st.provider === "openai";
-  const id = oa ? (st.openai_model_chat || app.st.codex_default || "") : st.model_chat;
-  const m = oa ? null : app.st.models.find(x => x.id === id);
-  $("#chatModel").textContent = (oa ? "Codex · " : "") + (m ? m.label.replace(/\s*\(.*\)/, "") : id);
+  const st = app.st.settings, oa = st.provider === "openai", gm = st.provider === "gemini";
+  const id = oa ? (st.openai_model_chat || app.st.codex_default || "") : gm ? (st.gemini_model_chat || (app.st.gemini_defaults || {}).chat || "") : st.model_chat;
+  const m = gm ? (app.st.gemini_models || []).find(x => x.id === id) : oa ? null : app.st.models.find(x => x.id === id);
+  $("#chatModel").textContent = (oa ? "Codex · " : "") + (m ? (gm ? m.label : m.label.replace(/\s*\(.*\)/, "")) : id);
   Chat.webBtn.classList.toggle("on", !!st.web_search);
 }
 

@@ -1,14 +1,17 @@
-"""Talking to Claude in one of two ways, chosen in Settings:
+"""Talking to the AI chosen in Settings:
 
-  cli  the Claude Code CLI already logged in on this PC (`claude -p`, the user's own subscription/login)
-  api  an Anthropic API key (official `anthropic` SDK)
+  Claude  cli: the Claude Code CLI already logged in on this PC (`claude -p`)   api: an Anthropic API key
+  OpenAI  cli: the Codex CLI logged in on this PC (`codex exec`)                api: an OpenAI API key
+  Gemini  cli: the Antigravity CLI logged in on this PC (`agy -p`)
 
 Both expose the same two calls: complete() for one-shot work (translation, glossary, note summaries) and
 stream() for the chat agent (yields text deltas).
 """
 import json
 import os
+import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -423,13 +426,242 @@ def _oa_stream(system, messages, model, effort, web, stop):
 
 
 # ------------------------------------------------------------------------------------------------ public
+
+# ------------------------------------------------------------------------------------------------ Gemini: Antigravity CLI
+# agy runs tools (shell commands, file writes) without asking in print mode, and the prompts carry text from papers.
+# Every run therefore goes through the "hanpaper-guard" PreToolUse hook (agyguard.py), which denies all tools
+# while HANPAPER_AGY=1 except web search for questions; the hook is checked to be registered before the first run,
+# any other tool that still completes stops the run, and session deny rules are passed as one more layer.
+GEMINI_DEFAULTS = {"translate": "gemini-4-neon-medium", "chat": "gemini-4-neon-high"}
+AGY_FALLBACK_MODELS = [
+    {"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"},
+    {"id": "gemini-4-neon-medium", "label": "Gemini 4 Neon (Medium)"},
+    {"id": "gemini-4-neon-low", "label": "Gemini 4 Neon (Low)"},
+    {"id": "gemini-4-carbon-high", "label": "Gemini 4 Carbon (High)"},
+    {"id": "gemini-4-carbon-medium", "label": "Gemini 4 Carbon (Medium)"},
+    {"id": "gemini-4-hydrogen-high", "label": "Gemini 4 Hydrogen (High)"},
+]
+HOOKS_FILE = os.path.join(os.path.expanduser("~"), ".gemini", "config", "hooks.json")
+GUARD_NAME = "hanpaper-guard"
+AGY_WEB_TOOLS = {"search_web": "WebSearch", "read_url_content": "WebFetch"}
+_AGY_DENY = {"permissions": {"deny": ["command(*)", "write_file(*)"]}}
+_AGY_LEVEL = re.compile(r"-(none|low|medium|high|xhigh|max)$")
+_guard = {"cmd": None, "lock": threading.Lock()}
+_agy_models = {"at": 0.0, "list": None, "busy": False}
+
+
+def _agy_exe():
+    return paths.find_cli("agy", ("agy.exe", "agy.cmd"))
+
+
+def _guard_cmd():
+    """The hook command line: this app's own Python (or the bundled app) running agyguard."""
+    if paths.FROZEN:
+        return f'"{sys.executable}" --agy-guard'
+    return f'"{sys.executable}" -I "{os.path.join(paths.HERE, "agyguard.py")}"'
+
+
+def install_guard():
+    """Add or update the hanpaper-guard entry in ~/.gemini/config/hooks.json, keeping the user's other hooks."""
+    try:
+        with open(HOOKS_FILE, encoding="utf-8-sig") as f:
+            cur = json.load(f)
+    except FileNotFoundError:
+        cur = {}
+    except (OSError, ValueError) as ex:
+        raise LLMError(f"Antigravity 훅 설정({HOOKS_FILE})을 읽지 못했습니다: {ex}")
+    if not isinstance(cur, dict):
+        raise LLMError(f"Antigravity 훅 설정({HOOKS_FILE})의 형식을 알 수 없습니다")
+    want = {"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": _guard_cmd(), "timeout": 15}]}]}
+    if cur.get(GUARD_NAME) == want:
+        return False
+    cur[GUARD_NAME] = want
+    os.makedirs(os.path.dirname(HOOKS_FILE), exist_ok=True)
+    tmp = HOOKS_FILE + ".hanpaper.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cur, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, HOOKS_FILE)
+    return True
+
+
+def _ensure_guard():
+    """Before the first agy run: the hook is in hooks.json, agy lists it, and it really denies a tool call."""
+    cmd = _guard_cmd()
+    with _guard["lock"]:
+        if _guard["cmd"] == cmd:
+            return
+        exe = _agy_exe()
+        if not exe:
+            raise LLMError("Antigravity CLI(agy)를 찾을 수 없습니다. 설치 후 터미널에서 agy login 으로 로그인하세요.")
+        install_guard()
+        sample = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "true"}}})
+        try:
+            r = subprocess.run(cmd, shell=True, input=sample.encode("utf-8"), capture_output=True, timeout=30,
+                               env=dict(_env(), HANPAPER_AGY="1"), creationflags=paths.NOWIN)
+            denies = json.loads(r.stdout.decode("utf-8", "replace") or "{}").get("decision") == "deny"
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            denies = False
+        if not denies:
+            raise LLMError("한페이퍼의 Antigravity 도구 차단 훅이 동작하지 않아 실행하지 않았습니다.")
+        try:
+            r = subprocess.run([exe, "-p=/hooks", "--output-format", "json"], stdin=subprocess.DEVNULL, capture_output=True,
+                               timeout=60, env=_env(), cwd=_tmpdir(), creationflags=paths.NOWIN)
+            hooks = json.loads(r.stdout.decode("utf-8", "replace"))["command"]["data"]["hooks"] or []
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+            hooks = []
+        ok = any(h.get("name") == GUARD_NAME and h.get("enabled") and
+                 any(a.get("event") == "PreToolUse" and a.get("command") == cmd and a.get("matcher") == ".*" for a in h.get("actions") or [])
+                 for h in hooks)
+        if not ok:
+            raise LLMError(f"Antigravity가 한페이퍼의 도구 차단 훅({GUARD_NAME})을 불러오지 않아 실행하지 않았습니다. "
+                           f"{HOOKS_FILE} 와 agy 버전을 확인하세요.")
+        _guard["cmd"] = cmd
+
+
+def _agy_refresh_models():
+    try:
+        exe = _agy_exe()
+        if not exe:
+            return
+        r = subprocess.run([exe, "models"], stdin=subprocess.DEVNULL, capture_output=True, timeout=60, env=_env(),
+                           cwd=_tmpdir(), creationflags=paths.NOWIN)
+        out = []
+        for line in r.stdout.decode("utf-8", "replace").splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 2 and parts[0].strip() and " " not in parts[0].strip():
+                out.append({"id": parts[0].strip(), "label": parts[1].strip()})
+        if out:
+            _agy_models.update(list=out, at=time.time())
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    finally:
+        _agy_models["busy"] = False
+
+
+def agy_models():
+    """Models agy offers (`agy models`), refreshed in the background at most every 6 hours."""
+    if time.time() - _agy_models["at"] > 6 * 3600 and not _agy_models["busy"] and _agy_exe():
+        _agy_models["busy"] = True
+        _agy_models["at"] = time.time() if _agy_models["list"] is None else _agy_models["at"]
+        threading.Thread(target=_agy_refresh_models, daemon=True).start()
+    return _agy_models["list"] or AGY_FALLBACK_MODELS
+
+
+def _agy_cmd(model, effort, timeout):
+    exe = _agy_exe()
+    if not exe:
+        raise LLMError("Antigravity CLI(agy)를 찾을 수 없습니다. 설치 후 터미널에서 agy login 으로 로그인하세요.")
+    cmd = [exe, "--input-format", "stream-json", "--output-format", "stream-json", "--sandbox",
+           "--settings", json.dumps(_AGY_DENY), "--print-timeout", f"{int(timeout)}s"]
+    if model:
+        cmd += ["--model", model]
+        if effort and not _AGY_LEVEL.search(model):     # model ids such as gemini-4-neon-high carry their own level
+            cmd += ["--effort", effort]
+    return cmd + ["-p="]
+
+
+def _agy_events(system, prompt, model, effort, web, stop=None, timeout=900):
+    """Run agy and yield ("text", step, str) / ("tool", dict) / ("result", str) events."""
+    _ensure_guard()
+    cmd = _agy_cmd(model, effort, timeout)
+    env = dict(_env(), HANPAPER_AGY="1", HANPAPER_AGY_WEB="1" if web else "0")
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                         cwd=_tmpdir(), creationflags=paths.NOWIN)
+    rule = ("You may use web search when it helps; do not use any other tool." if web else
+            "Do not use any tools: answer from the text given here.")
+    msg = {"event": "user", "message": {"content": f"<instructions>\n{system}\n\n{rule}\n</instructions>\n\n{prompt}"}}
+    t0 = time.time()
+    result = None
+    try:
+        p.stdin.write((json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"))
+        p.stdin.close()
+        for raw in p.stdout:
+            if stop is not None and stop.is_set():
+                p.kill()
+                return
+            if time.time() - t0 > timeout + 30:
+                p.kill()
+                raise LLMError("응답 시간이 초과되었습니다")
+            try:
+                e = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            ev = e.get("event")
+            if ev == "step_update":
+                st = e.get("step_update") or {}
+                kind = st.get("step_type")
+                if kind == "agent_response" and st.get("text_delta"):
+                    yield "text", st.get("step_index"), st["text_delta"]
+                elif kind == "tool":
+                    name = st.get("tool_name") or ""
+                    allowed = web and name in AGY_WEB_TOOLS
+                    if st.get("state") == "DONE" and not allowed:
+                        p.kill()
+                        raise LLMError(f"Antigravity가 허용되지 않은 도구({name})를 실행해 중단했습니다. "
+                                       f"{HOOKS_FILE} 의 {GUARD_NAME} 훅을 확인하세요.")
+                    if st.get("state") == "ACTIVE" and allowed:
+                        info = st.get("tool_info") if isinstance(st.get("tool_info"), dict) else {}
+                        args = info.get("parameters") or {}
+                        yield "tool", {"tool": AGY_WEB_TOOLS[name], "arg": str(args.get("query") or args.get("Url") or args.get("url") or "")[:120]}
+            elif ev == "result":
+                result = e.get("result") or {}
+        p.wait()
+    finally:
+        if p.poll() is None:
+            p.kill()
+    if result is None:
+        err = p.stderr.read().decode("utf-8", "replace").strip()
+        raise LLMError((err or f"agy 종료 코드 {p.returncode}")[-500:])
+    if result.get("status") != "SUCCESS":
+        err = str(result.get("error") or result.get("status") or "Antigravity 오류")
+        low = err.lower()
+        if "quota" in low or "rate limit" in low or "exhausted" in low or "credits" in low:
+            err = "Antigravity 계정의 사용 한도를 넘었습니다. " + err[:300]
+        elif "login" in low or "sign in" in low or "auth" in low:
+            err += "\n(터미널에서 `agy login`으로 로그인했는지 확인하세요)"
+        raise LLMError(err[:700])
+    yield "result", (result.get("response") or "")
+
+
+def _agy_complete(system, user, model, effort, timeout):
+    parts, final = [], ""
+    for ev in _agy_events(system, user, model, effort, False, timeout=timeout):
+        if ev[0] == "text":
+            parts.append(ev[2])
+        elif ev[0] == "result":
+            final = ev[1]
+    text = (final or "".join(parts)).strip()
+    if not text:
+        raise LLMError("Antigravity가 답을 주지 않았습니다")
+    return text
+
+
+def _agy_stream(system, messages, model, effort, web, stop):
+    convo = [("[사용자]\n" if m["role"] == "user" else "[어시스턴트]\n") + m["content"] for m in messages[:-1]]
+    prompt = (("[이전 대화]\n" + "\n\n".join(convo) + "\n\n") if convo else "") + "[지금 질문]\n" + messages[-1]["content"]
+    step, said = None, False
+    for ev in _agy_events(system, prompt, model, effort, web, stop):
+        if ev[0] == "text":
+            if said and ev[1] != step:
+                yield "\n\n"
+            step, said = ev[1], True
+            yield ev[2]
+        elif ev[0] == "tool":
+            yield ev[1]
+        elif ev[0] == "result" and not said and ev[1].strip():
+            yield ev[1].strip()
+
+
 def provider():
     return settings.get().get("provider", "claude")
 
 
 def backend():
     st = settings.get()
-    return st.get("openai_backend", "cli") if provider() == "openai" else st.get("backend", "cli")
+    prov = provider()
+    if prov == "gemini":
+        return "cli"
+    return st.get("openai_backend", "cli") if prov == "openai" else st.get("backend", "cli")
 
 
 def model_for(role):
@@ -437,11 +669,16 @@ def model_for(role):
     if provider() == "openai":
         key = "openai_model_translate" if role == "translate" else "openai_model_chat"
         return st.get(key) or codex_models()[1] or "gpt-5.6-sol"
+    if provider() == "gemini":
+        role = "translate" if role == "translate" else "chat"
+        return st.get(f"gemini_model_{role}") or GEMINI_DEFAULTS[role]
     return st.get("model_translate" if role == "translate" else "model_chat")
 
 
 def complete(system, user, role="translate", effort=None, timeout=900):
     model = model_for(role)
+    if provider() == "gemini":
+        return _agy_complete(system, user, model, effort, timeout)
     if provider() == "openai":
         if backend() == "api":
             return _oa_complete(system, user, model, effort)
@@ -453,7 +690,9 @@ def complete(system, user, role="translate", effort=None, timeout=900):
 
 def stream(system, messages, role="chat", effort=None, web=False, stop=None):
     model = model_for(role)
-    if provider() == "openai":
+    if provider() == "gemini":
+        gen = _agy_stream
+    elif provider() == "openai":
         gen = _oa_stream if backend() == "api" else _codex_stream
     else:
         gen = _api_stream if backend() == "api" else _cli_stream
@@ -461,14 +700,17 @@ def stream(system, messages, role="chat", effort=None, web=False, stop=None):
 
 
 def status():
-    """What the Settings dialog shows: which local CLIs exist and the OpenAI models Codex knows."""
+    """What the Settings dialog shows: which local CLIs exist and the models Codex and Antigravity offer."""
     models, default = codex_models()
-    return {"claude": bool(paths.claude_exe()), "codex": bool(_codex_exe()), "openai_models": models, "codex_default": default}
+    return {"claude": bool(paths.claude_exe()), "codex": bool(_codex_exe()), "openai_models": models, "codex_default": default,
+            "agy": bool(_agy_exe()), "gemini_models": agy_models(), "gemini_defaults": GEMINI_DEFAULTS}
 
 
 def check():
     """Quick connection test for the Settings dialog."""
-    if provider() == "openai":
+    if provider() == "gemini":
+        name = "Antigravity"
+    elif provider() == "openai":
         name = "Codex" if backend() == "cli" else "OpenAI API"
     else:
         name = "Claude Code" if backend() == "cli" else "Claude API"

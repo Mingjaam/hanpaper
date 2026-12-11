@@ -121,8 +121,10 @@ PDF 대신 원본을 넣으면 더 정확합니다. 원본의 글만 번역해 �
 |:---|:---|:---|
 | **Claude** (권장) | [Claude Code](https://claude.com/claude-code)를 설치하고 터미널에서 `claude`로 한 번 로그인하면 그 구독을 그대로 씁니다. | Anthropic Console에서 발급한 키 |
 | **Codex** | [Codex CLI](https://github.com/openai/codex)를 설치하고 `codex login`으로 로그인하면 그대로 씁니다. | OpenAI Platform에서 발급한 키 |
+| **Gemini** | [Antigravity CLI](https://antigravity.google/)(`agy`)를 설치하고 `agy login`으로 로그인하면 그대로 씁니다. | (아직 없음) |
 
 - 기본 번역 모델은 Claude Opus 5.5이고, 설정에서 모델·꼼꼼함·동시 작업 수를 바꿀 수 있어요.
+- Antigravity는 확인 없이 도구(명령 실행·파일 쓰기)를 쓸 수 있어서, 한페이퍼는 `~/.gemini/config/hooks.json`에 도구 차단 훅(`hanpaper-guard`)을 추가합니다. 이 훅은 한페이퍼가 실행할 때만 동작해 모든 도구를 막고, 질문할 때의 웹 검색만 허용합니다. 평소의 `agy` 사용에는 영향이 없습니다.
 - API 키는 내 PC의 사용자 폴더(`%APPDATA%\Hanpaper`, macOS는 `~/Library/Application Support/Hanpaper`, Linux는 `~/.local/share/Hanpaper`)에만 저장됩니다.
 
 ## 이렇게 동작해요
@@ -143,7 +145,7 @@ PDF 대신 원본을 넣으면 더 정확합니다. 원본의 글만 번역해 �
 <details>
 <summary><b>논문 파일이 외부로 나가나요?</b></summary>
 
-PDF 분석과 조판은 모두 내 PC에서 합니다. 번역할 문단의 글자만 선택한 AI(Anthropic 또는 OpenAI)로 보내요. 번역 결과·형광펜·대화는 내 PC에만 저장됩니다.
+PDF 분석과 조판은 모두 내 PC에서 합니다. 번역할 문단의 글자만 선택한 AI(Anthropic, OpenAI 또는 Google)로 보내요. 번역 결과·형광펜·대화는 내 PC에만 저장됩니다.
 </details>
 
 <details>
@@ -185,4 +187,4 @@ python hanpaper/server.py        # 브라우저로 실행 (http://127.0.0.1:8790
 
 [MIT](LICENSE). 함께 들어 있는 글꼴: 나눔명조·나눔고딕(SIL OFL), Noto Sans Math(SIL OFL), Pretendard(SIL OFL). 수식 표시: KaTeX(MIT). LaTeX 엔진 Tectonic(MIT)은 처음 쓸 때 공식 배포처에서 받습니다.
 
-한페이퍼는 비공식 도구이며 Anthropic·OpenAI와 관련이 없습니다. 화면 속 예시 논문은 Wei et al., *Chain-of-Thought Prompting Elicits Reasoning in Large Language Models* ([arXiv:2201.11903](https://arxiv.org/abs/2201.11903), CC BY 4.0)입니다.
+한페이퍼는 비공식 도구이며 Anthropic·OpenAI·Google과 관련이 없습니다. 화면 속 예시 논문은 Wei et al., *Chain-of-Thought Prompting Elicits Reasoning in Large Language Models* ([arXiv:2201.11903](https://arxiv.org/abs/2201.11903), CC BY 4.0)입니다.
